@@ -1,0 +1,27 @@
+# Local project notes
+/ANALISE.md
+
+# macOS
+.DS_Store
+._*
+
+# Xcode user settings
+xcuserdata/
+*.xcuserstate
+
+# Build products and test results
+/build/
+DerivedData/
+*.xcarchive/
+*.xcresult/
+*.ipa
+*.dSYM/
+*.dSYM.zip
+
+# Swift Package Manager local build cache
+.build/
+
+# Local signing credentials
+*.p12
+*.mobileprovision
+*.provisionprofile
