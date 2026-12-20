@@ -16,8 +16,8 @@ final class TaskList {
 
     var orderedItems: [TaskItem] {
         (items ?? []).sorted {
-            if ($0.status == .completed) != ($1.status == .completed) {
-                return $1.status == .completed
+            if $0.status != $1.status {
+                return $0.status.sortOrder < $1.status.sortOrder
             }
             return $0.createdAt < $1.createdAt
         }
