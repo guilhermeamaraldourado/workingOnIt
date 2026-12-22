@@ -17,12 +17,15 @@ enum TaskStore {
         var errorDescription: String? { String(localized: "Enter a task name.") }
     }
 
-    static func add(_ text: String, to list: TaskList? = nil, in context: ModelContext) throws {
+    @discardableResult
+    static func add(_ text: String, to list: TaskList? = nil, in context: ModelContext) throws -> TaskItem {
         let title = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty else { throw CaptureError.emptyTitle }
         let destination = try list ?? inbox(in: context)
-        context.insert(TaskItem(title: title, list: destination))
+        let item = TaskItem(title: title, list: destination)
+        context.insert(item)
         try context.save()
+        return item
     }
 
     private static func inbox(in context: ModelContext) throws -> TaskList {
