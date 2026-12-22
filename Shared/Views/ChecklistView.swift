@@ -14,24 +14,37 @@ struct ChecklistView: View {
     }
 
     @FocusState private var focusedField: Field?
+    @State private var focusDraftRequested = false
     // Freeze the visible order while editing, including the position of the input row.
     @State private var editingRows: [Field]?
     @State private var draft = ""
+    @State private var searchText = ""
     @State private var errorMessage: String?
     #if os(iOS)
     @State private var keyboardVisible = false
     #endif
 
     private var rows: [Field] {
-        editingRows ?? ((list?.orderedItems ?? []).map(Field.task) + [.draft])
+        if let editingRows { return editingRows }
+        let items = list?.orderedItems ?? []
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return items.map(Field.task) + [.draft] }
+        return items.filter { $0.title.localizedStandardContains(query) }.map(Field.task)
     }
 
     var body: some View {
         ScrollViewReader { proxy in
             checklist
+                .searchable(text: $searchText, placement: .toolbar, prompt: "Search tasks")
+                #if os(iOS) || os(visionOS)
+                .searchToolbarBehavior(.minimize)
+                #endif
+                .onChange(of: searchText) { _, _ in
+                    if editingRows != nil { finishEditing() }
+                }
                 .scrollIndicators(.hidden)
-                .onChange(of: focusedField) { _, field in
-                    if let field { proxy.scrollTo(field) }
+                .onChange(of: focusDraftRequested) { _, requested in
+                    if requested { proxy.scrollTo(Field.draft) }
                 }
                 .onChange(of: editingRows?.firstIndex(of: .draft)) { _, _ in
                     if focusedField == .draft {
@@ -47,8 +60,14 @@ struct ChecklistView: View {
     }
 
     private var checklist: some View {
-        List {
-            ForEach(rows, id: \.self) { field in
+        let displayedRows = rows
+        return List {
+            if displayedRows.isEmpty {
+                Label("No matching tasks", systemImage: "magnifyingglass")
+                    .foregroundStyle(.secondary)
+                    .listRowBackground(Color.clear)
+            }
+            ForEach(displayedRows, id: \.self) { field in
                 switch field {
                 case .task(let item): taskRow(item)
                 case .draft: draftRow
@@ -66,8 +85,12 @@ struct ChecklistView: View {
         .padding(12)
         .onChange(of: focusedField) { _, field in
             if field != nil {
-                if editingRows == nil { editingRows = rows }
+                if editingRows == nil { editingRows = displayedRows }
             } else {
+                #if os(macOS)
+                // Return can briefly clear focus before the new row appears.
+                guard !focusDraftRequested else { return }
+                #endif
                 #if os(iOS)
                 guard !keyboardVisible else { return }
                 #endif
@@ -82,17 +105,41 @@ struct ChecklistView: View {
             keyboardVisible = false
             finishEditing()
         }
+        #endif
         .toolbar {
-            if keyboardVisible && focusedField != nil {
-                ToolbarItem(placement: .topBarTrailing) {
+            #if os(iOS) || os(visionOS)
+            DefaultToolbarItem(kind: .search, placement: .topBarTrailing)
+            #endif
+            if let list {
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.35)) {
+                            finishEditing()
+                            guard editingRows == nil else { return }
+                            list.sortAlphabetically.toggle()
+                        }
+                    } label: {
+                        if list.sortAlphabetically {
+                            Label("Sort by creation date", systemImage: "calendar")
+                        } else {
+                            Text("A–Z").accessibilityLabel("Sort alphabetically")
+                        }
+                    }
+                    .labelStyle(.iconOnly)
+                }
+            }
+            #if os(iOS)
+            ToolbarItemGroup(placement: .keyboard) {
+                if focusedField != nil {
+                    Spacer()
                     Button("OK", systemImage: "checkmark.circle.fill") {
                         saveDraft()
                         if errorMessage == nil { focusedField = nil }
                     }
                 }
             }
+            #endif
         }
-        #endif
     }
 
     private func taskRow(_ task: TaskItem) -> some View {
@@ -110,6 +157,12 @@ struct ChecklistView: View {
             .accessibilityHint(item.status.next.label)
             TextField("Task", text: $item.title, axis: .vertical)
                 .focused($focusedField, equals: .task(item))
+                #if os(macOS)
+                .onKeyPress(.return) {
+                    startDraft(after: item)
+                    return .handled
+                }
+                #endif
                 // Keep Return as a newline on iOS so the field stays focused.
                 #if !os(iOS)
                 .onSubmit { startDraft(after: item) }
@@ -126,9 +179,12 @@ struct ChecklistView: View {
                 .foregroundStyle(item.status == .completed ? .secondary : .primary)
         }
         .listRowInsets(EdgeInsets(
-            top: 8, leading: 12, bottom: 8, trailing: 12)
+            top: 4, leading: 12, bottom: 4, trailing: 12)
         )
         .listRowBackground(Color.clear)
+        #if !os(watchOS)
+        .listRowSeparator(.hidden)
+        #endif
     }
 
     // Vertical text fields can insert a newline instead of invoking onSubmit.
@@ -139,6 +195,20 @@ struct ChecklistView: View {
     private var draftRow: some View {
         TextField("New task", text: $draft, axis: .vertical)
             .focused($focusedField, equals: .draft)
+            .task(id: focusDraftRequested) {
+                guard focusDraftRequested else { return }
+                // Wait for the list to place the draft before transferring focus.
+                await Task.yield()
+                guard !Task.isCancelled, focusDraftRequested else { return }
+                focusedField = .draft
+                focusDraftRequested = false
+            }
+            #if os(macOS)
+            .onKeyPress(.return) {
+                submitDraft()
+                return .handled
+            }
+            #endif
             #if !os(iOS)
             .onSubmit { submitDraft() }
             #endif
@@ -160,7 +230,7 @@ struct ChecklistView: View {
         guard let index = fields.firstIndex(of: .task(item)) else { return }
         fields.insert(.draft, at: index + 1)
         editingRows = fields
-        focusedField = .draft
+        focusDraftRequested = true
     }
 
     private func deleteTask(_ item: TaskItem) {
@@ -198,12 +268,15 @@ struct ChecklistView: View {
 
     private func submitDraft() {
         saveDraft()
-        #if !os(iOS)
+        #if os(macOS)
+        focusDraftRequested = true
+        #elseif !os(iOS)
         DispatchQueue.main.async { focusedField = .draft }
         #endif
     }
 
     private func finishEditing() {
+        focusDraftRequested = false
         guard editingRows != nil else { return }
         if !draft.isEmpty { saveDraft() }
         guard errorMessage == nil else { return }
